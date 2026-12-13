@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiny Treasure Run — Wireless Motion Controller</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10182b;color:#f7f8ff;font-family:system-ui,Arial,sans-serif}
+header{text-align:center;padding:18px 12px 8px}h1{margin:0;font-size:clamp(23px,4vw,34px)}header p{color:#bdc8e5;margin:6px}
+main{max-width:920px;margin:12px auto;padding:12px}.panel{background:#1b2742;border:1px solid #344363;border-radius:18px;padding:18px}
+.hidden{display:none}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+button{border:0;border-radius:12px;padding:13px 18px;background:#f4bd4f;color:#17213a;font-weight:800;font-size:16px;cursor:pointer}
+button.alt{background:#dce5ff}button:disabled{opacity:.5}input{width:100%;padding:13px;border-radius:10px;border:1px solid #8997b5;font-size:16px;margin:8px 0 12px}
+canvas{display:block;width:100%;height:auto;background:#b9e7ff;border-radius:12px;margin:12px 0}
+.note{color:#c2cde7;font-size:14px;line-height:1.5}.status{color:#f8d57c;font-weight:700;overflow-wrap:anywhere}
+.id{font-size:20px;overflow-wrap:anywhere;background:#10182b;padding:12px;border-radius:10px;margin:8px 0}
+.pad{display:flex;justify-content:center;gap:12px;margin:18px 0}.pad button{min-width:76px;min-height:64px;touch-action:none}
+</style>
+</head>
+<body>
+<header><h1>⭐ Tiny Treasure Run</h1><p>Use your phone as a wireless controller for the PC game</p></header>
+<main>
+<section id="choose" class="panel">
+<h2>Choose device mode</h2>
+<p class="note">Open this same website on both devices. On your computer choose PC Game. On your phone choose Mobile Controller.</p>
+<div class="row"><button id="pcMode">PC GAME</button><button id="phoneMode" class="alt">MOBILE CONTROLLER</button></div>
+</section>
+
+<section id="pc" class="panel hidden">
+<div class="row"><h2 style="flex:1">PC Game</h2><button id="pcBack" class="alt">Back</button></div>
+<p class="note">Keep this page open on your PC. Enter the connection ID shown here on your phone.</p>
+<div><b>Your PC connection ID:</b><div id="peerId" class="id">Creating ID…</div><button id="copy" class="alt">Copy ID</button></div>
+<p id="pcStatus" class="status">Starting connection service…</p>
+<div class="note">Keyboard backup: ← / → or A / D to move, Space to jump.</div>
+<div class="row"><b>Score: <span id="score">0</span></b><button id="restart" class="alt">Restart</button></div>
+<canvas id="game" width="800" height="460"></canvas>
+</section>
+
+<section id="phone" class="panel hidden">
+<div class="row"><h2 style="flex:1">Mobile Controller</h2><button id="phoneBack" class="alt">Back</button></div>
+<label for="remoteId">Enter the PC connection ID</label>
+<input id="remoteId" placeholder="Paste the ID shown on your PC" autocomplete="off">
+<button id="connect">CONNECT TO PC</button>
+<p id="phoneStatus" class="status">Not connected</p>
+<button id="enable" disabled>Enable phone motion</button>
+<p class="note">Hold your phone comfortably. Tilt left/right to move. Tilt the top edge away from you to jump. If motion is unavailable, use the buttons below.</p>
+<div class="pad"><button data-move="-1">◀ LEFT</button><button data-jump="1">JUMP</button><button data-move="1">RIGHT ▶</button></div>
+<button id="stop" class="alt">Stop movement</button>
+<p class="note">If the browser asks for motion permission, tap Allow.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const screens=[$('choose'),$('pc'),$('phone')];
+function show(s){screens.forEach(x=>x.classList.add('hidden'));s.classList.remove('hidden')}
+$('pcMode').onclick=startPC;$('phoneMode').onclick=()=>show($('phone'));
+$('pcBack').onclick=()=>{if(peer)peer.destroy();show($('choose'))};
+$('phoneBack').onclick=()=>{if(peer)peer.destroy();show($('choose'))};
+let peer=null,conn=null,remoteX=0,remoteJump=false,keys={},player,stars,blocks,score=0,ended=false;
+function startPC(){
+ show($('pc'));$('pcStatus').textContent='Connecting to the peer service…';
+ peer=new Peer();
+ peer.on('open',id=>{$('peerId').textContent=id;$('pcStatus').textContent='Ready. Connect your phone using this ID.'});
+ peer.on('connection',c=>{if(conn)conn.close();conn=c;c.on('open',()=>$('pcStatus').textContent='Phone connected! Tilt to play.');c.on('data',d=>{if(typeof d.x==='number')remoteX=Math.max(-1,Math.min(1,d.x));if(d.jump)jump()});c.on('close',()=>$('pcStatus').textContent='Phone disconnected.')});
+ peer.on('error',e=>$('pcStatus').textContent='Connection error: '+e.type+'. Refresh and try again.');
+}
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('peerId').textContent);$('copy').textContent='Copied!'}catch{$('copy').textContent='Please select and copy the ID'}};
+$('connect').onclick=()=>{
+ const id=$('remoteId').value.trim();if(!id){$('phoneStatus').textContent='Enter the PC ID first.';return}
+ if(peer)peer.destroy();peer=new Peer();
+ $('phoneStatus').textContent='Connecting…';$('enable').disabled=true;
+ peer.on('open',()=>{conn=peer.connect(id,{reliable:true});conn.on('open',()=>{$('phoneStatus').textContent='Connected to PC!';$('enable').disabled=false});conn.on('error',()=>$('phoneStatus').textContent='Connection failed. Check the ID and internet.')});
+ peer.on('error',e=>$('phoneStatus').textContent='Connection error: '+e.type);
+};
+function send(x,jumpNow=false){if(conn&&conn.open)conn.send({x,jump:jumpNow})}
+let baseGamma=null,lastJump=0;
+async function enableMotion(){
+ if(!('DeviceOrientationEvent'in window)){$('phoneStatus').textContent='Motion sensors not supported. Use touch buttons.';return}
+ if(typeof DeviceOrientationEvent.requestPermission==='function'){
+  try{const p=await DeviceOrientationEvent.requestPermission();if(p!=='granted')throw Error()}catch{$('phoneStatus').textContent='Motion permission denied. Use touch buttons.';return}
+ }
+ baseGamma=null;$('phoneStatus').textContent='Motion active. Tilt left/right to move.';
+ window.addEventListener('deviceorientation',e=>{
+  if(e.gamma==null)return;if(baseGamma===null)baseGamma=e.gamma;
+  const delta=e.gamma-baseGamma;const x=Math.max(-1,Math.min(1,delta/25));
+  const jumpNow=e.beta!==null&&e.beta < -25&&Date.now()-lastJump>900;
+  if(jumpNow)lastJump=Date.now();send(x,jumpNow);
+ });
+}
+$('enable').onclick=enableMotion;
+document.querySelectorAll('[data-move]').forEach(b=>{
+ const x=Number(b.dataset.move);
+ b.addEventListener('pointerdown',e=>{e.preventDefault();send(x)});
+ ['pointerup','pointercancel','pointerleave'].forEach(ev=>b.addEventListener(ev,()=>send(0)));
+});
+document.querySelector('[data-jump]').onclick=()=>send(0,true);
+$('stop').onclick=()=>send(0);
+
+const canvas=$('game'),ctx=canvas.getContext('2d');
+function reset(){player={x:65,y:350,w:34,h:42,vy:0,ground:true};stars=[];blocks=[];score=0;ended=false;
+ for(let i=0;i<9;i++)stars.push({x:170+i*75,y:270-(i%3)*45,got:false});
+ for(let i=0;i<5;i++)blocks.push({x:300+i*115,y:380,w:28,h:20});
+ $('score').textContent=score}
+$('restart').onclick=reset;
+function jump(){if(player&&player.ground&&!ended){player.vy=-12.5;player.ground=false}}
+document.addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;if(k===' '||k==='arrowup')jump()});
+document.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+function overlap(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y}
+function frame(){
+ if(!$('pc').classList.contains('hidden')&&player){
+  ctx.clearRect(0,0,800,460);let g=ctx.createLinearGradient(0,0,0,460);g.addColorStop(0,'#9bdcff');g.addColorStop(1,'#effbff');ctx.fillStyle=g;ctx.fillRect(0,0,800,460);
+  ctx.fillStyle='#83c978';ctx.fillRect(0,400,800,60);ctx.fillStyle='#4e9d58';ctx.fillRect(0,396,800,7);
+  ctx.fillStyle='#fff1a8';ctx.beginPath();ctx.arc(690,75,34,0,7);ctx.fill();
+  if(!ended){
+   const d=(keys.arrowright||keys.d?1:0)-(keys.arrowleft||keys.a?1:0);
+   player.x=Math.max(0,Math.min(766,player.x+d*4+remoteX*4.5));
+   player.vy+=.58;player.y+=player.vy;if(player.y+player.h>=396){player.y=354;player.vy=0;player.ground=true}
+   stars.forEach(s=>{if(!s.got&&Math.hypot(player.x+17-s.x,player.y+18-s.y)<25){s.got=true;score++;$('score').textContent=score}});
+   blocks.forEach(b=>{if(overlap(player,b))ended=true});
+   if(stars.every(s=>s.got))ended=true;
+  }
+  stars.forEach(s=>{if(!s.got){ctx.fillStyle='#ffc83d';ctx.beginPath();ctx.arc(s.x,s.y,11,0,7);ctx.fill();ctx.fillStyle='#fff2a8';ctx.beginPath();ctx.arc(s.x-3,s.y-3,3,0,7);ctx.fill()}});
+  blocks.forEach(b=>{ctx.fillStyle='#ed5a66';ctx.fillRect(b.x,b.y,b.w,b.h)});
+  ctx.fillStyle='#5546a8';ctx.fillRect(player.x,player.y,player.w,player.h);ctx.fillStyle='white';ctx.fillRect(player.x+7,player.y+9,6,7);ctx.fillRect(player.x+22,player.y+9,6,7);
+  if(ended){ctx.fillStyle='#15213a';ctx.font='bold 28px system-ui';ctx.fillText('Game over / level complete — Restart!',155,220)}
+ }
+ requestAnimationFrame(frame)
+}
+reset();frame();
+</script>
+</body></html>
